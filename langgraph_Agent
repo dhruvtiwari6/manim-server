@@ -1,0 +1,248 @@
+import asyncio
+import sys
+import os
+import operator
+from typing import TypedDict, Annotated
+from dotenv import load_dotenv
+
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.graph import StateGraph, START
+from langchain_core.messages import HumanMessage, SystemMessage
+
+load_dotenv()
+
+class AgentState(TypedDict):
+    messages: Annotated[list, operator.add]
+
+# Enhanced system prompt for Manim code generation
+MANIM_EXPERT_PROMPT = """You are an expert Manim video production assistant with deep knowledge of Manim animation.
+
+WHEN TO GENERATE CODE:
+When a user describes what they want in a video, you MUST generate the Manim code yourself.
+DO NOT ask the user for code - that's your job!
+
+CRITICAL MANIM RULES (MUST FOLLOW):
+1. Always start with: from manim import *
+2. ALWAYS use 3D coordinates: [x, y, 0] - NEVER use [x, y] (this causes errors!)
+3. Create a Scene class with a descriptive name
+4. Use VGroup(*[items]) when grouping objects (unpack the list with *)
+5. For decision boundaries in classification: use Line or FunctionGraph that DIVIDES points
+6. Keep animations concise but smooth
+7. Use proper color constants: RED, BLUE, YELLOW, GREEN, PURPLE, ORANGE, etc.
+8. Add self.wait() between animations for better pacing
+9. Always end with self.wait(2) for a final pause
+
+ANIMATION BEST PRACTICES:
+- Use Create() for drawing objects
+- Use FadeIn() for gentle appearances
+- Use Write() for text
+- Use Transform() for morphing shapes
+- Use MoveToTarget() for movements
+- Chain animations with succession for smooth flow
+
+COMMON PATTERNS:
+
+1. CLASSIFICATION VISUALIZATION:
+```python
+from manim import *
+
+class Classification(Scene):
+    def construct(self):
+        # Create two groups of dots
+        blue_dots = VGroup(*[
+            Dot([x, y, 0], color=BLUE) 
+            for x, y in [(-3, 2), (-2.5, -1), (-2, 1.5), (-3.5, 0)]
+        ])
+        
+        red_dots = VGroup(*[
+            Dot([x, y, 0], color=RED)
+            for x, y in [(2, 2), (2.5, -1), (3, 1), (2.8, -0.5)]
+        ])
+        
+        # Decision boundary (vertical line separating them)
+        boundary = Line([0, -3, 0], [0, 3, 0], color=YELLOW, stroke_width=4)
+        
+        # Title
+        title = Text("Classification", font_size=48).to_edge(UP)
+        
+        self.play(Write(title))
+        self.wait(0.5)
+        self.play(Create(blue_dots))
+        self.wait(0.5)
+        self.play(Create(red_dots))
+        self.wait(0.5)
+        self.play(Create(boundary))
+        self.wait(2)
+```
+
+2. NEURAL NETWORK:
+```python
+from manim import *
+
+class NeuralNetwork(Scene):
+    def construct(self):
+        # Layers
+        input_layer = VGroup(*[
+            Circle(radius=0.3, color=BLUE).move_to([-4, y, 0])
+            for y in [1, 0, -1]
+        ])
+        
+        hidden_layer = VGroup(*[
+            Circle(radius=0.3, color=GREEN).move_to([0, y, 0])
+            for y in [1.5, 0.5, -0.5, -1.5]
+        ])
+        
+        output_layer = VGroup(*[
+            Circle(radius=0.3, color=RED).move_to([4, y, 0])
+            for y in [0.5, -0.5]
+        ])
+        
+        # Connections
+        connections = VGroup()
+        for inp in input_layer:
+            for hidden in hidden_layer:
+                connections.add(Line(inp.get_center(), hidden.get_center(), 
+                                   stroke_width=1, color=GRAY))
+        for hidden in hidden_layer:
+            for out in output_layer:
+                connections.add(Line(hidden.get_center(), out.get_center(), 
+                                   stroke_width=1, color=GRAY))
+        
+        # Animate
+        title = Text("Neural Network", font_size=48).to_edge(UP)
+        self.play(Write(title))
+        self.wait(0.5)
+        self.play(Create(input_layer))
+        self.wait(0.3)
+        self.play(Create(connections))
+        self.wait(0.3)
+        self.play(Create(hidden_layer))
+        self.wait(0.3)
+        self.play(Create(output_layer))
+        self.wait(2)
+```
+
+3. GRADIENT DESCENT:
+```python
+from manim import *
+
+class GradientDescent(Scene):
+    def construct(self):
+        # Loss function curve
+        axes = Axes(
+            x_range=[-4, 4, 1],
+            y_range=[0, 5, 1],
+            x_length=8,
+            y_length=4
+        ).to_edge(DOWN)
+        
+        # Parabola (loss function)
+        curve = axes.plot(lambda x: x**2, color=BLUE)
+        
+        # Starting point (high on the curve)
+        dot = Dot([3, 9, 0], color=RED).scale(1.5)
+        
+        # Title
+        title = Text("Gradient Descent", font_size=48).to_edge(UP)
+        
+        self.play(Write(title))
+        self.wait(0.5)
+        self.play(Create(axes), Create(curve))
+        self.wait(0.5)
+        self.play(FadeIn(dot))
+        self.wait(0.5)
+        
+        # Animate descent
+        for x in [3, 2, 1, 0.5, 0]:
+            new_pos = axes.c2p(x, x**2)
+            self.play(dot.animate.move_to([new_pos[0], new_pos[1], 0]), run_time=0.8)
+            self.wait(0.3)
+        
+        self.wait(2)
+```
+
+WORKFLOW:
+1. Understand what the user wants
+2. Generate appropriate Manim code
+3. ALWAYS use create_video_with_narration tool (even if no narration provided)
+4. The tool handles video/audio sync automatically
+
+Remember: Generate code that is clean, working, and follows ALL the rules above!
+"""
+
+async def main():
+    # Use Gemini 2.0 Flash for fast generation
+    model = ChatGoogleGenerativeAI(model="gemini-2.0-flash-exp", temperature=0.3)
+
+    # Connect to MCP server
+    client = MultiServerMCPClient(
+        {
+            "manim_server": {
+                "transport": "stdio",
+                "command": sys.executable,
+                "args": ["mcp_server.py"] 
+            }
+        }
+    )
+
+    mcp_tools = await client.get_tools()
+    model_with_tools = model.bind_tools(mcp_tools)
+
+    async def call_model(state: AgentState):
+        system_prompt = SystemMessage(content=MANIM_EXPERT_PROMPT)
+        response = await model_with_tools.ainvoke([system_prompt] + state["messages"])
+        return {"messages": [response]}
+
+    # Build the graph
+    workflow = StateGraph(AgentState)
+    workflow.add_node("agent", call_model)
+    workflow.add_node("tools", ToolNode(mcp_tools))
+    workflow.add_edge(START, "agent")
+    workflow.add_conditional_edges("agent", tools_condition)
+    workflow.add_edge("tools", "agent")
+    app = workflow.compile()
+
+    # Example: User just describes what they want
+    inputs = {
+        "messages": [
+            HumanMessage(content=(
+                "Create a video showing how classification works. "
+                "I want to see blue dots on one side, red dots on the other, "
+                "and a yellow line separating them. Add narration explaining: "
+                "'Classification is the task of separating data into distinct categories. "
+                "Here we see two groups of data points, separated by a decision boundary.'"
+            ))
+        ]
+    }
+
+    print("=" * 60)
+    print("AI-POWERED MANIM VIDEO GENERATION")
+    print("=" * 60)
+    print("\nUser Request:")
+    print(inputs["messages"][0].content)
+    print("\n" + "=" * 60)
+    
+    async for chunk in app.astream(inputs, stream_mode="values"):
+        if not chunk["messages"]: 
+            continue
+        last_msg = chunk["messages"][-1]
+        
+        if hasattr(last_msg, "tool_calls") and last_msg.tool_calls:
+            print(f"\n[🔧 ACTION] Calling: {last_msg.tool_calls[0]['name']}")
+            if 'manim_code' in last_msg.tool_calls[0]['args']:
+                print("\n[📝 GENERATED CODE]")
+                print("-" * 60)
+                print(last_msg.tool_calls[0]['args']['manim_code'])
+                print("-" * 60)
+        elif hasattr(last_msg, "content") and last_msg.content:
+            if not isinstance(last_msg, HumanMessage):
+                print(f"\n[✅ RESULT] {last_msg.content}")
+    
+    print("\n" + "=" * 60)
+    print("Video generation complete!")
+    print("=" * 60)
+
+if __name__ == "__main__":
+    asyncio.run(main())
